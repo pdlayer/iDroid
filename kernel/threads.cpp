@@ -16,8 +16,10 @@
 #include <cstring>
 #include <ctime>
 
+#include "cpu_topology.h"
 #include "darwin.h"
 #include "log.h"
+#include "proc.h"
 #include "signals.h"
 #include "vm.h"
 #include "ipc.h"
@@ -83,6 +85,7 @@ struct Start {
   Worker* worker = nullptr;
   uint32_t sigmask = 0;       // creator's Darwin signal mask (0 for workqueue threads)
   sem_t* ready = nullptr;     // only bsdthread_create waits for a live thread port
+  uint32_t bsdthread_flags = 0;  // creator's bsdthread_create flags (0 for workqueue/main)
 };
 void park_until_request(Worker* w);
 bool wq_start_regs(Worker* w, uint32_t flags, GuestRegs* r);
@@ -92,6 +95,7 @@ void* host_thread_main(void* arg) {
   Start s = *static_cast<Start*>(arg);
   delete static_cast<Start*>(arg);
   ThreadHost* th = thread_prepare();
+  proc::apply_thread_tier(cpu_sched_bsdthread_create_qos_tier(s.bsdthread_flags));
   guest_signals_set_mask(th, s.sigmask);
   th->thread_port_key = s.port_key;
   __atomic_store_n(&th->thread_port, s.port, __ATOMIC_RELEASE);
@@ -367,10 +371,13 @@ void park_until_request(Worker* w) {
 
 bool wq_start_regs(Worker* w, uint32_t flags, GuestRegs* r) {
   if (!flags) flags = w->req.upcall_flags;
-  return wq_regs(*w, flags, false, r);
+  if (!wq_regs(*w, flags, false, r)) return false;
+  proc::apply_thread_tier(cpu_sched_wq_upcall_qos_tier(flags));
+  return true;
 }
 
 void restart(trap::Ctx& c, const GuestRegs& r) {
+  proc::apply_thread_tier(cpu_sched_wq_upcall_qos_tier(static_cast<uint32_t>(r.x[4])));
   auto& m = c.uc->uc_mcontext;
   for (int i = 0; i < 31; ++i) m.regs[i] = 0;
   for (int i = 0; i < 8; ++i) m.regs[i] = r.x[i];
@@ -468,11 +475,12 @@ void kevent_request(bool manager) {
                                : (0x00040000 | 0x00004000 | 4 | kFlagKevent)});
 }
 
-int spawn(const GuestRegs& r, uint32_t port) {
+int spawn(const GuestRegs& r, uint32_t port, uint32_t bsdthread_flags) {
   sem_t ready;
   if (sem_init(&ready, 0, 0)) return errno;
   auto* s = new Start{r, port, ipc::kobject_key(port, mig::Kobj::kThread)};
   s->ready = &ready;
+  s->bsdthread_flags = bsdthread_flags;
   if (ThreadHost* cur = current_thread()) s->sigmask = cur->guest_sigmask;
   pthread_attr_t attr;
   pthread_attr_init(&attr);
@@ -513,7 +521,7 @@ trap::Sys bsdthread_create(trap::Ctx& c, const uint64_t* a) {
   r.x18 = a[3] + g_reg.tsd_offset;
   ILOG(kTrap, "  bsdthread_create: port %#x pthread %#llx sig %#llx flags %#x", port,
        (unsigned long long)a[3], (unsigned long long)*reinterpret_cast<uint64_t*>(a[3]), flags);
-  if (int err = spawn(r, port)) {
+  if (int err = spawn(r, port, flags)) {
     ipc::kobject_destroy(port);
     ipc::port_deallocate(port);
     return trap::Sys::fail(darwin::err(err));

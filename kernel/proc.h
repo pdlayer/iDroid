@@ -169,6 +169,10 @@ struct Info {
   bool exited;
 };
 bool info_of_pid(int32_t pid, Info* out);
+// Applies host CPU affinity for a scheduling tier or Darwin QoS (pthread_priority_t)
+// when the process itself is in kCpuSchedDefault.
+void apply_thread_tier(int tier);
+void apply_thread_qos(uint32_t pthread_priority);
 trap::Sys suspend_resume(int32_t pid, bool suspend);
 // task_suspend/task_resume on a task port (MIG), by task index.
 int task_suspend_resume(int task, bool suspend);

@@ -31,3 +31,4 @@ present-avoid-a-temporary-poster-allocation-for-one-.patch
 bundle-decode-sampled-PVRTC-textures-into-RGBA8-on-t.patch
 bundle-do-not-wait-for-replaceRegion-blit-completion.patch
 Set-distinct-rvg-kernel-comm-names-for-reims-vgpu.gr.patch
+Android-lower-shader-compile-pool-worker-thread-prio.patch

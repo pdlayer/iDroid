@@ -41,11 +41,13 @@ final class RootTweaks {
     private static final String STATE_PREFS = "root_tweaks_state";
     private static final String ACTIVE_BARS = "active_bars";
     private static final String ORIG_GESTURE_HINT = "orig_gesture_hint";
-    private static final String ENABLED_NO_HINT_OVERLAY = "enabled_no_hint_overlay";
+    private static final String ORIG_GESTURE_WHILE_HIDDEN = "orig_gesture_while_hidden";
+    private static final String ORIG_BOTTOM_INSET = "orig_bottom_inset";
 
     private static final String ACTIVE_GESTURES = "active_gestures";
     private static final String ORIG_BACK_LEFT = "orig_back_left";
     private static final String ORIG_BACK_RIGHT = "orig_back_right";
+    private static final String ORIG_GAME_EDGESCREEN = "orig_game_edgescreen";
 
     private static final String ACTIVE_LOCK_TASK = "active_lock_task";
     private static final String ORIG_LOCK_TO_APP = "orig_lock_to_app";
@@ -54,9 +56,7 @@ final class RootTweaks {
     private static final String ACTIVE_GPU = "active_gpu";
     private static final String ORIG_GPU_MIN_CLOCK = "orig_gpu_min_clock";
     private static final String ORIG_SGPU_IFPO = "orig_sgpu_ifpo";
-
-    private static final String ONEUI_NO_HINT_OVERLAY =
-            "com.samsung.internal.systemui.navbar.gestural_no_hint";
+    private static final String ORIG_GPU_GOVERNOR = "orig_gpu_governor";
 
     private static final long SU_TIMEOUT_MS = 4000L;
 
@@ -248,43 +248,38 @@ final class RootTweaks {
 
     private static void applyBars(Context app) {
         SharedPreferences state = statePrefs(app);
-        boolean enabledOverlay = state.getBoolean(ENABLED_NO_HINT_OVERLAY, false);
         if (!state.getBoolean(ACTIVE_BARS, false)) {
             String hint = su("settings get global navigation_bar_gesture_hint");
-            String overlays = su("cmd overlay list 2>/dev/null | grep -F " + shellQuote(ONEUI_NO_HINT_OVERLAY) + " || true");
-            if (hint == null && overlays == null) return;
-            boolean hasOverlay = overlays != null && overlays.contains(ONEUI_NO_HINT_OVERLAY);
-            boolean alreadyOn = overlays != null && overlays.contains("[x] " + ONEUI_NO_HINT_OVERLAY);
-            enabledOverlay = hasOverlay && !alreadyOn;
+            String whileHidden = su("settings get global navigation_bar_gesture_while_hidden");
+            String bottomScale = su("settings get global bottom_gesture_inset_scale");
+            if (hint == null && whileHidden == null && bottomScale == null) return;
             state.edit()
                     .putBoolean(ACTIVE_BARS, true)
                     .putString(ORIG_GESTURE_HINT, normalizeSetting(hint))
-                    .putBoolean(ENABLED_NO_HINT_OVERLAY, enabledOverlay)
+                    .putString(ORIG_GESTURE_WHILE_HIDDEN, normalizeSetting(whileHidden))
+                    .putString(ORIG_BOTTOM_INSET, normalizeSetting(bottomScale))
                     .apply();
         }
-        StringBuilder cmd = new StringBuilder();
-        cmd.append("settings put global navigation_bar_gesture_hint 0");
-        if (enabledOverlay) {
-            cmd.append("; cmd overlay enable --user current ").append(ONEUI_NO_HINT_OVERLAY).append(" >/dev/null 2>&1 || true");
-        }
-        su(cmd.toString());
+        su("settings put global navigation_bar_gesture_hint 0"
+                + "; settings put global navigation_bar_gesture_while_hidden 0"
+                + "; settings put global bottom_gesture_inset_scale 0.0");
     }
 
     private static void restoreBars(Context app) {
         SharedPreferences state = statePrefs(app);
         if (!state.getBoolean(ACTIVE_BARS, false)) return;
         String hint = state.getString(ORIG_GESTURE_HINT, "");
-        boolean enabledOverlay = state.getBoolean(ENABLED_NO_HINT_OVERLAY, false);
-        StringBuilder cmd = new StringBuilder();
-        cmd.append(restoreSettingCmd("global", "navigation_bar_gesture_hint", hint));
-        if (enabledOverlay) {
-            cmd.append("; cmd overlay disable --user current ").append(ONEUI_NO_HINT_OVERLAY).append(" >/dev/null 2>&1 || true");
-        }
-        if (su(cmd.toString()) != null) {
+        String whileHidden = state.getString(ORIG_GESTURE_WHILE_HIDDEN, "");
+        String bottomScale = state.getString(ORIG_BOTTOM_INSET, "");
+        String cmd = restoreSettingCmd("global", "navigation_bar_gesture_hint", hint)
+                + "; " + restoreSettingCmd("global", "navigation_bar_gesture_while_hidden", whileHidden)
+                + "; " + restoreSettingCmd("global", "bottom_gesture_inset_scale", bottomScale);
+        if (su(cmd) != null) {
             state.edit()
                     .remove(ACTIVE_BARS)
                     .remove(ORIG_GESTURE_HINT)
-                    .remove(ENABLED_NO_HINT_OVERLAY)
+                    .remove(ORIG_GESTURE_WHILE_HIDDEN)
+                    .remove(ORIG_BOTTOM_INSET)
                     .apply();
         }
     }
@@ -294,15 +289,18 @@ final class RootTweaks {
         if (!state.getBoolean(ACTIVE_GESTURES, false)) {
             String left = su("settings get secure back_gesture_inset_scale_left");
             String right = su("settings get secure back_gesture_inset_scale_right");
-            if (left == null && right == null) return;
+            String gameLock = su("settings get secure game_edgescreen_touch_lock");
+            if (left == null && right == null && gameLock == null) return;
             state.edit()
                     .putBoolean(ACTIVE_GESTURES, true)
                     .putString(ORIG_BACK_LEFT, normalizeSetting(left))
                     .putString(ORIG_BACK_RIGHT, normalizeSetting(right))
+                    .putString(ORIG_GAME_EDGESCREEN, normalizeSetting(gameLock))
                     .apply();
         }
         su("settings put secure back_gesture_inset_scale_left -1"
-                + "; settings put secure back_gesture_inset_scale_right -1");
+                + "; settings put secure back_gesture_inset_scale_right -1"
+                + "; settings put secure game_edgescreen_touch_lock 1");
     }
 
     private static void restoreGestures(Context app) {
@@ -310,13 +308,16 @@ final class RootTweaks {
         if (!state.getBoolean(ACTIVE_GESTURES, false)) return;
         String left = state.getString(ORIG_BACK_LEFT, "");
         String right = state.getString(ORIG_BACK_RIGHT, "");
+        String gameLock = state.getString(ORIG_GAME_EDGESCREEN, "");
         String cmd = restoreSettingCmd("secure", "back_gesture_inset_scale_left", left)
-                + "; " + restoreSettingCmd("secure", "back_gesture_inset_scale_right", right);
+                + "; " + restoreSettingCmd("secure", "back_gesture_inset_scale_right", right)
+                + "; " + restoreSettingCmd("secure", "game_edgescreen_touch_lock", gameLock);
         if (su(cmd) != null) {
             state.edit()
                     .remove(ACTIVE_GESTURES)
                     .remove(ORIG_BACK_LEFT)
                     .remove(ORIG_BACK_RIGHT)
+                    .remove(ORIG_GAME_EDGESCREEN)
                     .apply();
         }
     }
@@ -357,18 +358,27 @@ final class RootTweaks {
         if (!state.getBoolean(ACTIVE_GPU, false)) {
             String orig = su("if [ -r /sys/kernel/gpu/gpu_min_clock ]; then cat /sys/kernel/gpu/gpu_min_clock; fi; "
                     + "echo ---; "
-                    + "if [ -r /sys/kernel/gpu/sgpu_ifpo_disable ]; then cat /sys/kernel/gpu/sgpu_ifpo_disable; fi");
+                    + "if [ -r /sys/kernel/gpu/sgpu_ifpo_disable ]; then cat /sys/kernel/gpu/sgpu_ifpo_disable; fi; "
+                    + "echo ---; "
+                    + "if [ -r /sys/kernel/gpu/gpu_governor ]; then cat /sys/kernel/gpu/gpu_governor; fi");
             if (orig == null) return;
             String[] parts = orig.split("---", -1);
             String origMin = parts.length > 0 ? parts[0].trim() : "";
             String origIfpo = parts.length > 1 ? parts[1].trim() : "";
+            String origGov = parts.length > 2 ? parts[2].trim() : "";
             state.edit()
                     .putBoolean(ACTIVE_GPU, true)
                     .putString(ORIG_GPU_MIN_CLOCK, origMin)
                     .putString(ORIG_SGPU_IFPO, origIfpo)
+                    .putString(ORIG_GPU_GOVERNOR, origGov)
                     .apply();
         }
         String script = ""
+                + "if [ -w /sys/kernel/gpu/gpu_governor ] && [ -r /sys/kernel/gpu/gpu_available_governor ]; then "
+                + "  case \" $(cat /sys/kernel/gpu/gpu_available_governor 2>/dev/null) \" in "
+                + "    *\" interactive \"*) echo interactive > /sys/kernel/gpu/gpu_governor 2>/dev/null;; "
+                + "  esac; "
+                + "fi; "
                 + "if [ -w /sys/kernel/gpu/sgpu_ifpo_disable ]; then echo 1 > /sys/kernel/gpu/sgpu_ifpo_disable 2>/dev/null; fi; "
                 + "if [ -w /sys/kernel/gpu/gpu_min_clock ] && [ -r /sys/kernel/gpu/gpu_max_clock ]; then "
                 + "  max=$(cat /sys/kernel/gpu/gpu_max_clock 2>/dev/null); "
@@ -398,9 +408,10 @@ final class RootTweaks {
                 + "    done;; "
                 + "  esac; "
                 + "done; "
+                + "cur_gov=$(cat /sys/kernel/gpu/gpu_governor 2>/dev/null || echo '?'); "
                 + "cur_min=$(cat /sys/kernel/gpu/gpu_min_clock 2>/dev/null || echo '?'); "
                 + "cur_ifpo=$(cat /sys/kernel/gpu/sgpu_ifpo_disable 2>/dev/null || echo '?'); "
-                + "echo \"GPU: min=${cur_min}, ifpo_disable=${cur_ifpo}, boosted=${boosted}\"";
+                + "echo \"GPU: gov=${cur_gov}, min=${cur_min}, ifpo_disable=${cur_ifpo}, boosted=${boosted}\"";
         String out = su(script);
         if (out != null && !out.isEmpty()) {
             lastGpuDiag = out;
@@ -412,6 +423,7 @@ final class RootTweaks {
         if (!state.getBoolean(ACTIVE_GPU, false)) return;
         String origMin = state.getString(ORIG_GPU_MIN_CLOCK, "");
         String origIfpo = state.getString(ORIG_SGPU_IFPO, "");
+        String origGov = state.getString(ORIG_GPU_GOVERNOR, "");
         StringBuilder cmd = new StringBuilder();
         if (!origMin.isEmpty()) {
             cmd.append("if [ -w /sys/kernel/gpu/gpu_min_clock ]; then echo ")
@@ -421,7 +433,12 @@ final class RootTweaks {
         if (!origIfpo.isEmpty()) {
             cmd.append("if [ -w /sys/kernel/gpu/sgpu_ifpo_disable ]; then echo ")
                     .append(shellQuote(origIfpo))
-                    .append(" > /sys/kernel/gpu/sgpu_ifpo_disable 2>/dev/null; fi");
+                    .append(" > /sys/kernel/gpu/sgpu_ifpo_disable 2>/dev/null; fi; ");
+        }
+        if (!origGov.isEmpty()) {
+            cmd.append("if [ -w /sys/kernel/gpu/gpu_governor ]; then echo ")
+                    .append(shellQuote(origGov))
+                    .append(" > /sys/kernel/gpu/gpu_governor 2>/dev/null; fi");
         }
         boolean ok = cmd.length() == 0 || su(cmd.toString()) != null;
         if (ok) {
@@ -429,6 +446,7 @@ final class RootTweaks {
                     .remove(ACTIVE_GPU)
                     .remove(ORIG_GPU_MIN_CLOCK)
                     .remove(ORIG_SGPU_IFPO)
+                    .remove(ORIG_GPU_GOVERNOR)
                     .apply();
         }
     }

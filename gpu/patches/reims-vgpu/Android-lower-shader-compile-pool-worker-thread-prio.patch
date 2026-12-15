@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "google-labs-stitch[bot]"
+ <315546542+google-labs-stitch[bot]@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 09:35:28 +0000
+Subject: [PATCH] Android: lower shader compile pool worker thread priority
+
+Lower CompilePool worker threads (reims-vgpu.graphics-compile-*) to nice +10 on Android so background shader compilation yields CPU headroom to frame-critical render and display threads and avoids P-core contention on Exynos/Xclipse.
+
+Signed-off-by: google-labs-stitch[bot] <315546542+google-labs-stitch[bot]@users.noreply.github.com>
+
+Upstream-Status: Pending
+Signed-off-by: Baran Yilmaz <gereksiz343575@gmail.com>
+---
+ crates/reims-vgpu-vulkan/src/os.rs         |  3 +++
+ crates/reims-vgpu-vulkan/src/os/linux.rs   | 16 ++++++++++++++++
+ crates/reims-vgpu-vulkan/src/os/macos.rs   |  3 +++
+ crates/reims-vgpu-vulkan/src/os/windows.rs |  3 +++
+ crates/reims-vgpu/src/graphics/compile.rs  |  1 +
+ 5 files changed, 26 insertions(+)
+
+diff --git a/crates/reims-vgpu-vulkan/src/os.rs b/crates/reims-vgpu-vulkan/src/os.rs
+index 0a1bad855d5019f66f1d543b08b72c6bad45e5cb..245d6efa479ded63b5b705a9a6cd4b76f2ab8563 100644
+--- a/crates/reims-vgpu-vulkan/src/os.rs
++++ b/crates/reims-vgpu-vulkan/src/os.rs
+@@ -70,6 +70,9 @@ pub(crate) use host_os::keep_thread_name;
+ /// more is followed by a trim of the heap on a thread of its own, which hands back to Linux the
+ /// memory the make's translation left free (`os/linux/heap_trim.rs`); nothing on other hosts.
+ pub use host_os::make_ended;
++/// Lowers the calling shader compile-pool thread's scheduling priority on Android so background
++/// compilation yields CPU headroom to frame-critical render and display threads.
++pub use host_os::deprioritize_compile_thread;
+ /// Each live thread of the process, its OS ID, name and CPU time, read at a host's ask for the
+ /// pacing line (`crate::pacing`): from `/proc/self/task` on Linux, with the Mach thread info calls
+ /// on macOS, and from a ToolHelp snapshot with `GetThreadTimes` on Windows
+diff --git a/crates/reims-vgpu-vulkan/src/os/linux.rs b/crates/reims-vgpu-vulkan/src/os/linux.rs
+index 6080fe93ab81a0aba5f77d17ac95d682201a9c7e..8a2d037538b07681b24235d2d87e5394ed66f435 100644
+--- a/crates/reims-vgpu-vulkan/src/os/linux.rs
++++ b/crates/reims-vgpu-vulkan/src/os/linux.rs
+@@ -101,6 +101,22 @@ pub fn install_process_services() {
+ #[cfg(not(target_env = "gnu"))]
+ pub fn make_ended(_took: std::time::Duration) {}
+ 
++/// Background nice value for shader compile pool workers on Android so background compilation
++/// yields CPU headroom to frame-critical render and display threads.
++#[cfg(target_os = "android")]
++const COMPILE_THREAD_NICE: libc::c_int = 10;
++
++/// Lowers the calling compile-pool thread's scheduling priority on Android (`nice +10`) so
++/// background shader compilation does not contend with frame-critical threads on P-cores.
++pub fn deprioritize_compile_thread() {
++    #[cfg(target_os = "android")]
++    // SAFETY: `setpriority(PRIO_PROCESS, 0, nice)` adjusts only the calling thread's Linux
++    // nice value and cannot cause memory unsafety.
++    unsafe {
++        let _ = libc::setpriority(libc::PRIO_PROCESS, 0, COMPILE_THREAD_NICE);
++    }
++}
++
+ /// The registry ID the platform answers for the runtime's default device in place of its own:
+ /// none, as there is no Metal here to ask, so the runtime's own stands.
+ pub fn default_registry_id() -> Option<u64> {
+diff --git a/crates/reims-vgpu-vulkan/src/os/macos.rs b/crates/reims-vgpu-vulkan/src/os/macos.rs
+index adc14ad6e96a4710d81cdaae5796bf38c87c16ae..82617c951c5a577943ff1afb30640d3217f89e81 100644
+--- a/crates/reims-vgpu-vulkan/src/os/macos.rs
++++ b/crates/reims-vgpu-vulkan/src/os/macos.rs
+@@ -52,6 +52,9 @@ pub(crate) const WINDOW_SURFACE_EXTENSIONS: [&CStr; 1] = [ash::ext::metal_surfac
+ /// and is out of its scope.
+ pub fn make_ended(_took: std::time::Duration) {}
+ 
++/// Lowers the calling compile-pool thread's scheduling priority: nothing on macOS.
++pub fn deprioritize_compile_thread() {}
++
+ /// `registryID` of the system default `MTLDevice` (`MTLCreateSystemDefaultDevice()`), asked
+ /// of Metal once, on the first call that finds a device: `None` where Metal has none. It is
+ /// the registry ID of the device MoltenVK runs the runtime's default device on where the Mac
+diff --git a/crates/reims-vgpu-vulkan/src/os/windows.rs b/crates/reims-vgpu-vulkan/src/os/windows.rs
+index 968362e83e8ec557b570a7cb24b29b7fb68f98e4..e05e60e844210dbe21b524e592bc0c5f00d56505 100644
+--- a/crates/reims-vgpu-vulkan/src/os/windows.rs
++++ b/crates/reims-vgpu-vulkan/src/os/windows.rs
+@@ -50,6 +50,9 @@ pub fn install_process_services() {}
+ /// differs, and is out of its scope.
+ pub fn make_ended(_took: std::time::Duration) {}
+ 
++/// Lowers the calling compile-pool thread's scheduling priority: nothing on Windows.
++pub fn deprioritize_compile_thread() {}
++
+ /// The registry ID the platform answers for the runtime's default device in place of its own:
+ /// none, as there is no Metal here to ask, so the runtime's own stands.
+ pub fn default_registry_id() -> Option<u64> {
+diff --git a/crates/reims-vgpu/src/graphics/compile.rs b/crates/reims-vgpu/src/graphics/compile.rs
+index 110e305b7e46dadac5ec3dbcb4ec45a6d427043f..abb2161f52efddcbd98802e7c1546c72c28d65fe 100644
+--- a/crates/reims-vgpu/src/graphics/compile.rs
++++ b/crates/reims-vgpu/src/graphics/compile.rs
+@@ -480,6 +480,7 @@ impl CompilePool {
+                 .name(format!("{THREAD_PREFIX}{i}"))
+                 .spawn(move || {
+                     reims_vgpu_vulkan::pacing::name_this_thread();
++                    reims_vgpu_vulkan::os::deprioritize_compile_thread();
+                     while let Some(queued) = next_compile(&shared) {
+                         #[cfg(test)]
+                         gate.pass();

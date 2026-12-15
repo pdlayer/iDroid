@@ -31,6 +31,7 @@
 
 #include "bsd_aio.h"
 #include "bsd_lock.h"
+#include "cpu_topology.h"
 #include "bsd_fd.h"
 #include "commpage.h"
 #include "fileport.h"
@@ -2303,7 +2304,12 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
     case B_bsdthread_terminate: return threads::bsdthread_terminate(c, a);
     case B_workq_open: return Sys::ok();
     case B_workq_kernreturn: return threads::workq_kernreturn(c, a);
-    case B_bsdthread_ctl: return Sys::ok();
+    case B_bsdthread_ctl: {
+      // XNU bsd/pthread/bsdthread_private.h:39-48: SET_SELF (0x100) carries (prio, voucher, flags).
+      const int tier = cpu_sched_bsdthread_ctl_qos_tier(a[0], a[1], a[3]);
+      if (tier >= 0) proc::apply_thread_qos(static_cast<uint32_t>(a[1]));
+      return Sys::ok();
+    }
     case B___semwait_signal: case B___semwait_signal_nocancel: {
       // (cond_sem, mutex_sem, timeout, relative, tv_sec, tv_nsec): nanosleep and the
       // legacy condition variables.
