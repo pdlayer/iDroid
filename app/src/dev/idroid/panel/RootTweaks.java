@@ -6,7 +6,6 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.Process;
 import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
@@ -108,7 +107,7 @@ final class RootTweaks {
         if (!hideBars && !blockGestures && !gpuBoost) return;
         final Context app = c.getApplicationContext();
         final String pkg = app.getPackageName();
-        final int uid = Process.myUid();
+        final int uid = android.os.Process.myUid();
         EXEC.execute(() -> {
             if (hideBars) applyBars(app, pkg);
             if (blockGestures) applyGestures(app);
