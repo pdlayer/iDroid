@@ -306,4 +306,14 @@
     <string name="running_channel">System running</string>
     <string name="running_title">iOS is running</string>
     <string name="running_text">Kept running in the background, so its notifications and timers go on.</string>
+
+    <string name="settings_root_title">Root features</string>
+    <string name="settings_root_hide_bars">Hide status bar &amp; navigation bar</string>
+    <string name="settings_root_hide_bars_detail">Force full immersive mode and hide gesture hint via root</string>
+    <string name="settings_root_block_gestures">Disable Android edge gestures</string>
+    <string name="settings_root_block_gestures_detail">Block left/right Back swipes while iDroid is active so iOS edge gestures work everywhere</string>
+    <string name="settings_root_gpu_boost">Exynos / Xclipse GPU boost</string>
+    <string name="settings_root_gpu_boost_detail">Disable GPU inter-frame power off, raise min clock, and prioritize gpu-host threads</string>
+    <string name="settings_root_footer">Requires root (su). All system and GPU settings are automatically restored when you leave iDroid.</string>
+    <string name="settings_root_denied">Root access (su) was denied or unavailable.</string>
 </resources>

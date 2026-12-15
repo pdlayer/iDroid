@@ -31,6 +31,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 import android.window.OnBackInvokedDispatcher;
 
 import java.io.ByteArrayOutputStream;
@@ -410,6 +411,26 @@ public final class SettingsActivity extends Activity {
                     R.string.settings_turnip_help, v -> chooseTurnipMode(mode));
             ui.footer(gpu, Device.current(this).words(getString(R.string.display_next_boot)));
         }
+        LinearLayout rootTweaks = group(getString(R.string.settings_root_title));
+        ui.switchRow(rootTweaks, getString(R.string.settings_root_hide_bars),
+                getString(R.string.settings_root_hide_bars_detail), RootTweaks.isHideBars(this),
+                (button, checked) -> {
+                    RootTweaks.setHideBars(this, checked);
+                    if (checked) verifyRootAccess(() -> RootTweaks.setHideBars(this, false));
+                });
+        ui.switchRow(rootTweaks, getString(R.string.settings_root_block_gestures),
+                getString(R.string.settings_root_block_gestures_detail), RootTweaks.isBlockGestures(this),
+                (button, checked) -> {
+                    RootTweaks.setBlockGestures(this, checked);
+                    if (checked) verifyRootAccess(() -> RootTweaks.setBlockGestures(this, false));
+                });
+        ui.switchRow(rootTweaks, getString(R.string.settings_root_gpu_boost),
+                getString(R.string.settings_root_gpu_boost_detail), RootTweaks.isGpuBoost(this),
+                (button, checked) -> {
+                    RootTweaks.setGpuBoost(this, checked);
+                    if (checked) verifyRootAccess(() -> RootTweaks.setGpuBoost(this, false));
+                });
+        ui.footer(rootTweaks, getString(R.string.settings_root_footer));
         if (Device.current(this) == Device.PHONE) {
             // The features of the running iOS, apart from how it is shown.
             LinearLayout guest = group(null);
@@ -1481,6 +1502,15 @@ public final class SettingsActivity extends Activity {
     /** A card of rows, with a heading above it if one is given. */
     private LinearLayout group(String heading) {
         return ui.card(body, heading);
+    }
+
+    private void verifyRootAccess(Runnable onDenied) {
+        RootTweaks.checkRootAsync(this, granted -> {
+            if (granted || isFinishing() || isDestroyed()) return;
+            onDenied.run();
+            Toast.makeText(this, R.string.settings_root_denied, Toast.LENGTH_SHORT).show();
+            render();
+        });
     }
 
     /** A row of a card: its label, a line under it if given (returned, to change), and a chevron. */

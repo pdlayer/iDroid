@@ -615,6 +615,7 @@ public final class MainActivity extends Activity {
         if (quickActions != null) quickActions.setActive(resumed && !small);
         // The panel and audio stay connected until onStop. Release capture while minimized.
         if (small) {
+            RootTweaks.onBackground(this);
             panel.cancelTouches();
             if (camera != null) camera.pause();
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -625,6 +626,7 @@ public final class MainActivity extends Activity {
             if (resumed) {
                 openCameraLink();
                 applyImmersiveMode();
+                RootTweaks.onForeground(this);
                 updatePip();
             }
         }
@@ -661,11 +663,13 @@ public final class MainActivity extends Activity {
         updatePip();
         WindowBrightness.apply(this);
         applyImmersiveMode();
+        if (!isInPictureInPictureMode()) RootTweaks.onForeground(this);
     }
 
     @Override
     protected void onPause() {
         resumed = false;
+        RootTweaks.onBackground(this);
         returnKey.cancel();
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
@@ -720,6 +724,7 @@ public final class MainActivity extends Activity {
                 quickActions.show();
             }
             applyImmersiveMode();
+            if (resumed && !isInPictureInPictureMode()) RootTweaks.onForeground(this);
         } else {
             returnKey.cancel();
             if (macControls != null) scheduleKeyRelease();
@@ -985,6 +990,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        RootTweaks.onBackground(this);
         if (visible != null && visible.get() == this) visible = null;
         if (Kernel.onEnd == end) Kernel.onEnd = null;
         if (camera != null) { camera.close(); camera = null; }
