@@ -86,7 +86,8 @@ class DisplayOut {
     const uint64_t usage = panvk_
         ? (AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
            AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN)
-        : (AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY);
+        : (AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+           AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY);
     AImageReader* reader = nullptr;
     media_status_t result = AImageReader_newWithUsage(static_cast<int32_t>(width_), static_cast<int32_t>(height_),
                                                       AIMAGE_FORMAT_RGBA_8888, usage, kImages, &reader);
