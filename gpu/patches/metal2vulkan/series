@@ -39,3 +39,8 @@ Runtime-omit-final-stores-of-memoryless-multisample-.patch
 Runtime-cache-VkFramebuffer-objects-across-passes-wi.patch
 Blend-extended-range-targets-through-coherent-tile-i.patch
 Runtime-cache-Vulkan-format-features-per-device.patch
+Lazily-create-resumed-VkRenderPass-and-use-HashMap-r.patch
+Skip-Adreno-only-render-pass-restart-in-order_fetch_.patch
+Tighten-render-pass-begin-end-barriers-to-avoid-redu.patch
+Optimize-Shared-memory-coherence-range-coalescing-an.patch
+Defer-Bare.pass-compat-creation-and-cache-M2V_DUMP_S.patch

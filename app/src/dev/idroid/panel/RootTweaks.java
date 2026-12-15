@@ -2,6 +2,8 @@
 
 package dev.idroid.panel;
 
+import android.app.Activity;
+import android.app.ActivityManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Handler;
@@ -9,6 +11,7 @@ import android.os.Looper;
 import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -18,9 +21,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
- * Optional root (su) tweaks for Samsung Exynos / Xclipse devices and immersive full-screen:
- * hiding Android status/navigation bars, disabling edge back gestures while iDroid is in the
- * foreground, and boosting Xclipse GPU clocks / gpu-host thread priorities.
+ * Optional root (su) tweaks for Samsung One UI (Android 15-17) and Exynos / Xclipse GPUs:
+ * - Hiding Samsung's gesture hint pill via One UI RRO overlay + navigation_bar_gesture_hint
+ * - Disabling left/right Android back edge gestures (-1 inset scale) while iDroid is active
+ * - App Pinning (Lock Task Mode) to block notification shade pull-down & system nav gestures
+ * - Exynos / Xclipse sgpu boost (disable IFPO, raise gpu_min_clock, renice gpu-host threads)
  *
  * <p>Original system and sysfs values are saved in {@link #STATE_PREFS} before modification and
  * restored when leaving iDroid or turning a tweak off.
@@ -30,20 +35,28 @@ final class RootTweaks {
 
     static final String PREF_HIDE_BARS = "root_hide_bars";
     static final String PREF_BLOCK_GESTURES = "root_block_gestures";
+    static final String PREF_LOCK_TASK = "root_lock_task";
     static final String PREF_GPU_BOOST = "root_xclipse_gpu_boost";
 
     private static final String STATE_PREFS = "root_tweaks_state";
     private static final String ACTIVE_BARS = "active_bars";
-    private static final String ORIG_POLICY_CONTROL = "orig_policy_control";
     private static final String ORIG_GESTURE_HINT = "orig_gesture_hint";
+    private static final String ENABLED_NO_HINT_OVERLAY = "enabled_no_hint_overlay";
 
     private static final String ACTIVE_GESTURES = "active_gestures";
     private static final String ORIG_BACK_LEFT = "orig_back_left";
     private static final String ORIG_BACK_RIGHT = "orig_back_right";
 
+    private static final String ACTIVE_LOCK_TASK = "active_lock_task";
+    private static final String ORIG_LOCK_TO_APP = "orig_lock_to_app";
+    private static final String ORIG_LOCK_TO_APP_EXIT = "orig_lock_to_app_exit";
+
     private static final String ACTIVE_GPU = "active_gpu";
     private static final String ORIG_GPU_MIN_CLOCK = "orig_gpu_min_clock";
     private static final String ORIG_SGPU_IFPO = "orig_sgpu_ifpo";
+
+    private static final String ONEUI_NO_HINT_OVERLAY =
+            "com.samsung.internal.systemui.navbar.gestural_no_hint";
 
     private static final long SU_TIMEOUT_MS = 4000L;
 
@@ -53,6 +66,10 @@ final class RootTweaks {
         return t;
     });
 
+    private static volatile String lastStatus = "Not checked";
+    private static volatile String lastGpuDiag = "";
+    private static volatile boolean lockTaskAttemptedThisSession = false;
+
     private RootTweaks() {}
 
     static boolean isHideBars(Context c) {
@@ -61,6 +78,10 @@ final class RootTweaks {
 
     static boolean isBlockGestures(Context c) {
         return panelPrefs(c).getBoolean(PREF_BLOCK_GESTURES, false);
+    }
+
+    static boolean isLockTask(Context c) {
+        return panelPrefs(c).getBoolean(PREF_LOCK_TASK, false);
     }
 
     static boolean isGpuBoost(Context c) {
@@ -83,34 +104,119 @@ final class RootTweaks {
         }
     }
 
+    static void setLockTask(Context c, boolean enabled) {
+        panelPrefs(c).edit().putBoolean(PREF_LOCK_TASK, enabled).apply();
+        lockTaskAttemptedThisSession = false;
+        if (!enabled) {
+            Context app = c.getApplicationContext();
+            EXEC.execute(() -> restoreLockTask(app));
+        }
+    }
+
     static void setGpuBoost(Context c, boolean enabled) {
         panelPrefs(c).edit().putBoolean(PREF_GPU_BOOST, enabled).apply();
         if (!enabled) {
+            lastGpuDiag = "";
             Context app = c.getApplicationContext();
             EXEC.execute(() -> restoreGpu(app));
         }
     }
 
+    static void resetLockTaskSession() {
+        lockTaskAttemptedThisSession = false;
+    }
+
+    static String getStatusSummary(Context c) {
+        String base = lastStatus;
+        String gpu = lastGpuDiag;
+        if (gpu != null && !gpu.isEmpty()) {
+            return base + "\n" + gpu;
+        }
+        return base;
+    }
+
     static void checkRootAsync(Context c, Consumer<Boolean> callback) {
         Handler main = new Handler(Looper.getMainLooper());
         EXEC.execute(() -> {
-            String out = su("id");
-            boolean granted = out != null && out.contains("uid=0");
+            String bin = findSuBinary();
+            SuResult res = runSu(bin, "id");
+            boolean granted = res.ok && res.output.contains("uid=0");
+            if (granted) {
+                lastStatus = "Granted (uid=0, " + bin + ")";
+            } else if (res.error != null) {
+                lastStatus = "Denied (" + bin + ": " + res.error + ")";
+            } else {
+                lastStatus = "Denied (" + bin + " exit=" + res.exitCode + ")";
+            }
             main.post(() -> callback.accept(granted));
         });
+    }
+
+    static void checkStatusAsync(Context c, Consumer<String> callback) {
+        final Context app = c.getApplicationContext();
+        Handler main = new Handler(Looper.getMainLooper());
+        EXEC.execute(() -> {
+            String bin = findSuBinary();
+            SuResult res = runSu(bin, "id");
+            if (res.ok && res.output.contains("uid=0")) {
+                lastStatus = "Granted (uid=0, " + bin + ")";
+            } else if (res.error != null) {
+                lastStatus = "Unavailable (" + bin + ": " + res.error + ")";
+            } else {
+                lastStatus = "Denied (" + bin + " exit=" + res.exitCode + ")";
+            }
+            String summary = getStatusSummary(app);
+            main.post(() -> callback.accept(summary));
+        });
+    }
+
+    static void maybeStartLockTask(Activity activity) {
+        if (!isLockTask(activity) || lockTaskAttemptedThisSession) return;
+        ActivityManager am = activity.getSystemService(ActivityManager.class);
+        if (am != null && am.getLockTaskModeState() != ActivityManager.LOCK_TASK_MODE_NONE) {
+            return;
+        }
+        lockTaskAttemptedThisSession = true;
+        final Context app = activity.getApplicationContext();
+        Handler main = new Handler(Looper.getMainLooper());
+        EXEC.execute(() -> {
+            applyLockTaskSetting(app);
+            main.post(() -> {
+                if (!activity.isFinishing() && !activity.isDestroyed() && isLockTask(activity)) {
+                    try {
+                        activity.startLockTask();
+                    } catch (Throwable t) {
+                        Log.w(TAG, "startLockTask failed", t);
+                    }
+                }
+            });
+        });
+    }
+
+    static void stopLockTaskIfNeeded(Activity activity) {
+        ActivityManager am = activity.getSystemService(ActivityManager.class);
+        if (am == null || am.getLockTaskModeState() == ActivityManager.LOCK_TASK_MODE_NONE) {
+            return;
+        }
+        try {
+            activity.stopLockTask();
+        } catch (Throwable t) {
+            Log.w(TAG, "stopLockTask failed", t);
+        }
     }
 
     static void onForeground(Context c) {
         final boolean hideBars = isHideBars(c);
         final boolean blockGestures = isBlockGestures(c);
+        final boolean lockTask = isLockTask(c);
         final boolean gpuBoost = isGpuBoost(c);
-        if (!hideBars && !blockGestures && !gpuBoost) return;
+        if (!hideBars && !blockGestures && !lockTask && !gpuBoost) return;
         final Context app = c.getApplicationContext();
-        final String pkg = app.getPackageName();
         final int uid = android.os.Process.myUid();
         EXEC.execute(() -> {
-            if (hideBars) applyBars(app, pkg);
+            if (hideBars) applyBars(app);
             if (blockGestures) applyGestures(app);
+            if (lockTask) applyLockTaskSetting(app);
             if (gpuBoost) applyGpu(app, uid);
         });
     }
@@ -120,11 +226,13 @@ final class RootTweaks {
         final SharedPreferences state = statePrefs(app);
         if (!state.getBoolean(ACTIVE_BARS, false)
                 && !state.getBoolean(ACTIVE_GESTURES, false)
+                && !state.getBoolean(ACTIVE_LOCK_TASK, false)
                 && !state.getBoolean(ACTIVE_GPU, false)) {
             return;
         }
         EXEC.execute(() -> {
             restoreGpu(app);
+            restoreLockTask(app);
             restoreGestures(app);
             restoreBars(app);
         });
@@ -138,34 +246,45 @@ final class RootTweaks {
         return c.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE);
     }
 
-    private static void applyBars(Context app, String pkg) {
+    private static void applyBars(Context app) {
         SharedPreferences state = statePrefs(app);
+        boolean enabledOverlay = state.getBoolean(ENABLED_NO_HINT_OVERLAY, false);
         if (!state.getBoolean(ACTIVE_BARS, false)) {
-            String policy = su("settings get global policy_control");
             String hint = su("settings get global navigation_bar_gesture_hint");
-            if (policy == null && hint == null) return;
+            String overlays = su("cmd overlay list 2>/dev/null | grep -F " + shellQuote(ONEUI_NO_HINT_OVERLAY) + " || true");
+            if (hint == null && overlays == null) return;
+            boolean hasOverlay = overlays != null && overlays.contains(ONEUI_NO_HINT_OVERLAY);
+            boolean alreadyOn = overlays != null && overlays.contains("[x] " + ONEUI_NO_HINT_OVERLAY);
+            enabledOverlay = hasOverlay && !alreadyOn;
             state.edit()
                     .putBoolean(ACTIVE_BARS, true)
-                    .putString(ORIG_POLICY_CONTROL, normalizeSetting(policy))
                     .putString(ORIG_GESTURE_HINT, normalizeSetting(hint))
+                    .putBoolean(ENABLED_NO_HINT_OVERLAY, enabledOverlay)
                     .apply();
         }
-        su("settings put global policy_control " + shellQuote("immersive.full=" + pkg)
-                + "; settings put global navigation_bar_gesture_hint 0");
+        StringBuilder cmd = new StringBuilder();
+        cmd.append("settings put global navigation_bar_gesture_hint 0");
+        if (enabledOverlay) {
+            cmd.append("; cmd overlay enable --user current ").append(ONEUI_NO_HINT_OVERLAY).append(" >/dev/null 2>&1 || true");
+        }
+        su(cmd.toString());
     }
 
     private static void restoreBars(Context app) {
         SharedPreferences state = statePrefs(app);
         if (!state.getBoolean(ACTIVE_BARS, false)) return;
-        String policy = state.getString(ORIG_POLICY_CONTROL, "");
         String hint = state.getString(ORIG_GESTURE_HINT, "");
-        String cmd = restoreSettingCmd("global", "policy_control", policy)
-                + "; " + restoreSettingCmd("global", "navigation_bar_gesture_hint", hint);
-        if (su(cmd) != null) {
+        boolean enabledOverlay = state.getBoolean(ENABLED_NO_HINT_OVERLAY, false);
+        StringBuilder cmd = new StringBuilder();
+        cmd.append(restoreSettingCmd("global", "navigation_bar_gesture_hint", hint));
+        if (enabledOverlay) {
+            cmd.append("; cmd overlay disable --user current ").append(ONEUI_NO_HINT_OVERLAY).append(" >/dev/null 2>&1 || true");
+        }
+        if (su(cmd.toString()) != null) {
             state.edit()
                     .remove(ACTIVE_BARS)
-                    .remove(ORIG_POLICY_CONTROL)
                     .remove(ORIG_GESTURE_HINT)
+                    .remove(ENABLED_NO_HINT_OVERLAY)
                     .apply();
         }
     }
@@ -182,8 +301,8 @@ final class RootTweaks {
                     .putString(ORIG_BACK_RIGHT, normalizeSetting(right))
                     .apply();
         }
-        su("settings put secure back_gesture_inset_scale_left 0"
-                + "; settings put secure back_gesture_inset_scale_right 0");
+        su("settings put secure back_gesture_inset_scale_left -1"
+                + "; settings put secure back_gesture_inset_scale_right -1");
     }
 
     private static void restoreGestures(Context app) {
@@ -198,6 +317,37 @@ final class RootTweaks {
                     .remove(ACTIVE_GESTURES)
                     .remove(ORIG_BACK_LEFT)
                     .remove(ORIG_BACK_RIGHT)
+                    .apply();
+        }
+    }
+
+    private static void applyLockTaskSetting(Context app) {
+        SharedPreferences state = statePrefs(app);
+        if (!state.getBoolean(ACTIVE_LOCK_TASK, false)) {
+            String enabled = su("settings get secure lock_to_app_enabled");
+            String exitLocked = su("settings get secure lock_to_app_exit_locked");
+            if (enabled == null && exitLocked == null) return;
+            state.edit()
+                    .putBoolean(ACTIVE_LOCK_TASK, true)
+                    .putString(ORIG_LOCK_TO_APP, normalizeSetting(enabled))
+                    .putString(ORIG_LOCK_TO_APP_EXIT, normalizeSetting(exitLocked))
+                    .apply();
+        }
+        su("settings put secure lock_to_app_enabled 1; settings put secure lock_to_app_exit_locked 0");
+    }
+
+    private static void restoreLockTask(Context app) {
+        SharedPreferences state = statePrefs(app);
+        if (!state.getBoolean(ACTIVE_LOCK_TASK, false)) return;
+        String enabled = state.getString(ORIG_LOCK_TO_APP, "");
+        String exitLocked = state.getString(ORIG_LOCK_TO_APP_EXIT, "");
+        String cmd = restoreSettingCmd("secure", "lock_to_app_enabled", enabled)
+                + "; " + restoreSettingCmd("secure", "lock_to_app_exit_locked", exitLocked);
+        if (su(cmd) != null) {
+            state.edit()
+                    .remove(ACTIVE_LOCK_TASK)
+                    .remove(ORIG_LOCK_TO_APP)
+                    .remove(ORIG_LOCK_TO_APP_EXIT)
                     .apply();
         }
     }
@@ -234,6 +384,7 @@ final class RootTweaks {
                 + "    echo \"$target\" > /sys/kernel/gpu/gpu_min_clock 2>/dev/null; "
                 + "  fi; "
                 + "fi; "
+                + "boosted=0; "
                 + "for p in /proc/[0-9]*; do "
                 + "  [ -r \"$p/cmdline\" ] || continue; "
                 + "  u=$(stat -c %u \"$p\" 2>/dev/null); "
@@ -242,12 +393,18 @@ final class RootTweaks {
                 + "    for t in \"$p/task\"/*; do "
                 + "      c=$(cat \"$t/comm\" 2>/dev/null); "
                 + "      case \"$c\" in m2v-submit*|m2v-complete*|gpu-service*|display-link*|reims-vgpu.wind*) "
-                + "        tid=${t##*/}; renice -n -16 -p \"$tid\" >/dev/null 2>&1 || true;; "
+                + "        tid=${t##*/}; if renice -n -16 -p \"$tid\" >/dev/null 2>&1; then boosted=$((boosted + 1)); fi;; "
                 + "      esac; "
                 + "    done;; "
                 + "  esac; "
-                + "done";
-        su(script);
+                + "done; "
+                + "cur_min=$(cat /sys/kernel/gpu/gpu_min_clock 2>/dev/null || echo '?'); "
+                + "cur_ifpo=$(cat /sys/kernel/gpu/sgpu_ifpo_disable 2>/dev/null || echo '?'); "
+                + "echo \"GPU: min=${cur_min}, ifpo_disable=${cur_ifpo}, boosted=${boosted}\"";
+        String out = su(script);
+        if (out != null && !out.isEmpty()) {
+            lastGpuDiag = out;
+        }
     }
 
     private static void restoreGpu(Context app) {
@@ -293,10 +450,44 @@ final class RootTweaks {
         return "'" + s.replace("'", "'\\''") + "'";
     }
 
+    private static String findSuBinary() {
+        String[] candidates = {
+                "/system/bin/su",
+                "/system/xbin/su",
+                "/sbin/su",
+                "/debug_ramdisk/su",
+                "/su/bin/su"
+        };
+        for (String path : candidates) {
+            File f = new File(path);
+            if (f.exists() && f.canExecute()) return path;
+        }
+        return "su";
+    }
+
+    private static final class SuResult {
+        final boolean ok;
+        final int exitCode;
+        final String output;
+        final String error;
+
+        SuResult(boolean ok, int exitCode, String output, String error) {
+            this.ok = ok;
+            this.exitCode = exitCode;
+            this.output = output;
+            this.error = error;
+        }
+    }
+
     private static String su(String script) {
+        SuResult res = runSu(findSuBinary(), script);
+        return res.ok ? res.output : null;
+    }
+
+    private static SuResult runSu(String suBin, String script) {
         Process proc = null;
         try {
-            proc = new ProcessBuilder("su", "-c", script)
+            proc = new ProcessBuilder(suBin, "-c", script)
                     .redirectErrorStream(true)
                     .start();
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -309,18 +500,17 @@ final class RootTweaks {
             }
             if (!proc.waitFor(SU_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
                 proc.destroyForcibly();
-                return null;
+                return new SuResult(false, -1, "", "timeout");
             }
-            if (proc.exitValue() != 0) {
-                return null;
-            }
-            return out.toString(StandardCharsets.UTF_8.name()).trim();
+            int code = proc.exitValue();
+            String text = out.toString(StandardCharsets.UTF_8.name()).trim();
+            return new SuResult(code == 0, code, text, code == 0 ? null : text);
         } catch (IOException e) {
             Log.w(TAG, "su failed", e);
-            return null;
+            return new SuResult(false, -1, "", e.getMessage());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return null;
+            return new SuResult(false, -1, "", "interrupted");
         } finally {
             if (proc != null) proc.destroy();
         }

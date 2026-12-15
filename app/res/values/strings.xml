@@ -308,12 +308,15 @@
     <string name="running_text">Kept running in the background, so its notifications and timers go on.</string>
 
     <string name="settings_root_title">Root features</string>
-    <string name="settings_root_hide_bars">Hide status bar &amp; navigation bar</string>
-    <string name="settings_root_hide_bars_detail">Force full immersive mode and hide gesture hint via root</string>
-    <string name="settings_root_block_gestures">Disable Android edge gestures</string>
-    <string name="settings_root_block_gestures_detail">Block left/right Back swipes while iDroid is active so iOS edge gestures work everywhere</string>
+    <string name="settings_root_status">Root status</string>
+    <string name="settings_root_hide_bars">Hide One UI gesture pill</string>
+    <string name="settings_root_hide_bars_detail">Enable One UI gestural_no_hint overlay and hide bottom gesture bar via root</string>
+    <string name="settings_root_block_gestures">Disable Android edge back gestures</string>
+    <string name="settings_root_block_gestures_detail">Set back_gesture_inset_scale to -1 while iDroid is active so iOS edge swipes work everywhere</string>
+    <string name="settings_root_lock_task">Pin iDroid (Lock Task mode)</string>
+    <string name="settings_root_lock_task_detail">Block notification shade pull-down and system Home/Recents gestures while iDroid is active</string>
     <string name="settings_root_gpu_boost">Exynos / Xclipse GPU boost</string>
-    <string name="settings_root_gpu_boost_detail">Disable GPU inter-frame power off, raise min clock, and prioritize gpu-host threads</string>
-    <string name="settings_root_footer">Requires root (su). All system and GPU settings are automatically restored when you leave iDroid.</string>
+    <string name="settings_root_gpu_boost_detail">Disable sgpu IFPO, raise gpu_min_clock, and prioritize gpu-host threads</string>
+    <string name="settings_root_footer">Requires root (su). System and GPU settings are restored when leaving iDroid.</string>
     <string name="settings_root_denied">Root access (su) was denied or unavailable.</string>
 </resources>

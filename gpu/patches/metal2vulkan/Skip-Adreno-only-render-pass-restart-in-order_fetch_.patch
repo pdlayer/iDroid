@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Baran Yilmaz <gereksiz343575@gmail.com>
+Date: Sun, 13 Dec 2026 16:02:05 +0300
+Subject: [PATCH] Skip Adreno-only render-pass restart in order_fetch_split on
+ non-Adreno GPUs
+
+On devices without VK_EXT_attachment_feedback_loop_layout and without
+VK_EXT_rasterization_order_attachment_access, multi-primitive in-place
+framebuffer-fetch draws are split into single-primitive draws. Guard the
+self.ordered() pass restart behind core.adreno_two_subpasses so non-Adreno
+GPUs stay inside the active render pass using in_place_ordered()'s BY_REGION
+subpass self-dependency barrier.
+
+Upstream-Status: Pending
+Signed-off-by: Baran Yilmaz <gereksiz343575@gmail.com>
+---
+ .../src/render_encoder.rs                     | 30 +++++++++++++++++--
+ 1 file changed, 28 insertions(+), 2 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index a12579a13e78c9969de7581c68f9a70b9ef94ae2..0978e1ee674d5c0a447a979354e10ebbf6482df3 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -3202,9 +3202,18 @@ impl RenderCommandEncoder {
+         building.count(Metric::AttachmentInPlaceReads);
+     }
+ 
+-    /// Restart before splitting a framebuffer-fetch draw. `ordered` clears `drew`, so first
+-    /// mark pending writes stale in case a fetched attachment uses a shadow.
++    /// Restart before splitting a framebuffer-fetch draw on Qualcomm Adreno
++    /// (`core.adreno_two_subpasses`). On Adreno 750 this avoids black edges on in-place reads;
++    /// other `!feedback_loop && !raster_order` GPUs (such as Samsung Xclipse 940) order each split
++    /// primitive inside the active subpass through `in_place_ordered()`'s `BY_REGION`
++    /// self-dependency barrier without ending and restarting the render pass.
++    ///
++    /// `ordered` clears `drew`, so when restarting, first mark pending writes stale in case a
++    /// fetched attachment uses a shadow.
+     fn order_fetch_split(&mut self) -> Result<(), Error> {
++        if !fetch_split_restarts_pass(self.core.adreno_two_subpasses) {
++            return Ok(());
++        }
+         // The first split must order the load even before the first draw has begun rendering.
+         self.rendering()?;
+         if self.drew {
+@@ -7086,3 +7095,20 @@ pub(crate) fn viewport_pixels(v: &Viewport, extent: [u32; 2]) -> [[u32; 2]; 2] {
+         axis(v.origin_y, v.height, extent[1]),
+     ]
+ }
++/// Whether `order_fetch_split` must end and restart the render pass before emitting split
++/// single-primitive / single-instance draws. Only Qualcomm Adreno (`adreno_two_subpasses`) needs
++/// the pass restart; other `!feedback_loop && !raster_order` GPUs rely on `in_place_ordered()`'s
++/// `BY_REGION` subpass self-dependency barrier inside the active subpass.
++fn fetch_split_restarts_pass(adreno_two_subpasses: bool) -> bool {
++    adreno_two_subpasses
++}
++
++
++#[cfg(test)]
++mod fetch_split_tests {
++    #[test]
++    fn fetch_split_restart_is_adreno_only() {
++        assert!(super::fetch_split_restarts_pass(true));
++        assert!(!super::fetch_split_restarts_pass(false));
++    }
++}

@@ -412,23 +412,34 @@ public final class SettingsActivity extends Activity {
             ui.footer(gpu, Device.current(this).words(getString(R.string.display_next_boot)));
         }
         LinearLayout rootTweaks = group(getString(R.string.settings_root_title));
+        TextView rootStatusDetail = row(rootTweaks, getString(R.string.settings_root_status),
+                RootTweaks.getStatusSummary(this), null);
+        RootTweaks.checkStatusAsync(this, summary -> {
+            if (!isFinishing() && !isDestroyed()) rootStatusDetail.setText(summary);
+        });
         ui.switchRow(rootTweaks, getString(R.string.settings_root_hide_bars),
                 getString(R.string.settings_root_hide_bars_detail), RootTweaks.isHideBars(this),
                 (button, checked) -> {
                     RootTweaks.setHideBars(this, checked);
-                    if (checked) verifyRootAccess(() -> RootTweaks.setHideBars(this, false));
+                    if (checked) verifyRootAccess(() -> RootTweaks.setHideBars(this, false), rootStatusDetail);
                 });
         ui.switchRow(rootTweaks, getString(R.string.settings_root_block_gestures),
                 getString(R.string.settings_root_block_gestures_detail), RootTweaks.isBlockGestures(this),
                 (button, checked) -> {
                     RootTweaks.setBlockGestures(this, checked);
-                    if (checked) verifyRootAccess(() -> RootTweaks.setBlockGestures(this, false));
+                    if (checked) verifyRootAccess(() -> RootTweaks.setBlockGestures(this, false), rootStatusDetail);
+                });
+        ui.switchRow(rootTweaks, getString(R.string.settings_root_lock_task),
+                getString(R.string.settings_root_lock_task_detail), RootTweaks.isLockTask(this),
+                (button, checked) -> {
+                    RootTweaks.setLockTask(this, checked);
+                    if (checked) verifyRootAccess(() -> RootTweaks.setLockTask(this, false), rootStatusDetail);
                 });
         ui.switchRow(rootTweaks, getString(R.string.settings_root_gpu_boost),
                 getString(R.string.settings_root_gpu_boost_detail), RootTweaks.isGpuBoost(this),
                 (button, checked) -> {
                     RootTweaks.setGpuBoost(this, checked);
-                    if (checked) verifyRootAccess(() -> RootTweaks.setGpuBoost(this, false));
+                    if (checked) verifyRootAccess(() -> RootTweaks.setGpuBoost(this, false), rootStatusDetail);
                 });
         ui.footer(rootTweaks, getString(R.string.settings_root_footer));
         if (Device.current(this) == Device.PHONE) {
@@ -1504,9 +1515,11 @@ public final class SettingsActivity extends Activity {
         return ui.card(body, heading);
     }
 
-    private void verifyRootAccess(Runnable onDenied) {
+    private void verifyRootAccess(Runnable onDenied, TextView statusView) {
         RootTweaks.checkRootAsync(this, granted -> {
-            if (granted || isFinishing() || isDestroyed()) return;
+            if (isFinishing() || isDestroyed()) return;
+            statusView.setText(RootTweaks.getStatusSummary(this));
+            if (granted) return;
             onDenied.run();
             Toast.makeText(this, R.string.settings_root_denied, Toast.LENGTH_SHORT).show();
             render();

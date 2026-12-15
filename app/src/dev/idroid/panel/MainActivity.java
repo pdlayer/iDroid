@@ -615,6 +615,7 @@ public final class MainActivity extends Activity {
         if (quickActions != null) quickActions.setActive(resumed && !small);
         // The panel and audio stay connected until onStop. Release capture while minimized.
         if (small) {
+            RootTweaks.stopLockTaskIfNeeded(this);
             RootTweaks.onBackground(this);
             panel.cancelTouches();
             if (camera != null) camera.pause();
@@ -627,6 +628,7 @@ public final class MainActivity extends Activity {
                 openCameraLink();
                 applyImmersiveMode();
                 RootTweaks.onForeground(this);
+                RootTweaks.maybeStartLockTask(this);
                 updatePip();
             }
         }
@@ -663,7 +665,10 @@ public final class MainActivity extends Activity {
         updatePip();
         WindowBrightness.apply(this);
         applyImmersiveMode();
-        if (!isInPictureInPictureMode()) RootTweaks.onForeground(this);
+        if (!isInPictureInPictureMode()) {
+            RootTweaks.onForeground(this);
+            RootTweaks.maybeStartLockTask(this);
+        }
     }
 
     @Override
@@ -724,7 +729,10 @@ public final class MainActivity extends Activity {
                 quickActions.show();
             }
             applyImmersiveMode();
-            if (resumed && !isInPictureInPictureMode()) RootTweaks.onForeground(this);
+            if (resumed && !isInPictureInPictureMode()) {
+                RootTweaks.onForeground(this);
+                RootTweaks.maybeStartLockTask(this);
+            }
         } else {
             returnKey.cancel();
             if (macControls != null) scheduleKeyRelease();
@@ -990,7 +998,9 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        RootTweaks.stopLockTaskIfNeeded(this);
         RootTweaks.onBackground(this);
+        RootTweaks.resetLockTaskSession();
         if (visible != null && visible.get() == this) visible = null;
         if (Kernel.onEnd == end) Kernel.onEnd = null;
         if (camera != null) { camera.close(); camera = null; }
