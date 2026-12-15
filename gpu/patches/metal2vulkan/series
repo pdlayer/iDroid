@@ -44,3 +44,4 @@ Skip-Adreno-only-render-pass-restart-in-order_fetch_.patch
 Tighten-render-pass-begin-end-barriers-to-avoid-redu.patch
 Optimize-Shared-memory-coherence-range-coalescing-an.patch
 Defer-Bare.pass-compat-creation-and-cache-M2V_DUMP_S.patch
+Skip-per-triangle-fetch-split-when-M2V_NO_FETCH_SPLI.patch

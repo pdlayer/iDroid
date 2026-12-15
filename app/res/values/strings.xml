@@ -316,7 +316,9 @@
     <string name="settings_root_lock_task">Pin iDroid (Lock Task mode)</string>
     <string name="settings_root_lock_task_detail">Block notification shade pull-down and system Home/Recents gestures while iDroid is active</string>
     <string name="settings_root_gpu_boost">Exynos / Xclipse GPU boost</string>
-    <string name="settings_root_gpu_boost_detail">Use interactive GPU governor, disable sgpu IFPO, raise min clock, and prioritize gpu-host</string>
+    <string name="settings_root_gpu_boost_detail">Use interactive GPU governor, disable sgpu IFPO, raise min clock, unthrottle CPU, and prioritize gpu-host</string>
+    <string name="settings_fast_xclipse_fetch">Fast Xclipse fetch (no triangle split)</string>
+    <string name="settings_fast_xclipse_fetch_detail">Skip per-triangle barrier splits on RDNA/Xclipse (takes effect on next boot)</string>
     <string name="settings_root_footer">Requires root (su). System and GPU settings are restored when leaving iDroid.</string>
     <string name="settings_root_denied">Root access (su) was denied or unavailable.</string>
 </resources>

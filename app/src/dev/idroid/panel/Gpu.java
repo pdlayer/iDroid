@@ -167,7 +167,7 @@ final class Gpu {
                 if (a.probe != Probe.SERVICES) Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so");
                 cmd.add(SOCKET);
                 long from = log.length();
-                Process p = launch(cmd, dir, log, a.small);
+                Process p = launch(cmd, dir, log, a.small, fastFetch(c));
                 // It listens once it has its device: a moment where there is one.
                 if (listens(p, log, from, SOCKET)) {
                     Log.i(TAG, "the GPU's host is up (" + a.name() + ", " + a.probe + ")");
@@ -252,7 +252,7 @@ final class Gpu {
                 List<String> cmd = a.command(c, host);
                 Collections.addAll(cmd, "-v", SOCKET + "-probe");
                 long from = log.length();
-                Process p = launch(cmd, dir, log, a.small);
+                Process p = launch(cmd, dir, log, a.small, fastFetch(c));
                 boolean up = listens(p, log, from, SOCKET + "-probe");
                 boolean ended = end(p);
                 if (up) {
@@ -447,8 +447,28 @@ final class Gpu {
         return p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS);
     }
 
+    static final String PREF_FAST_XCLIPSE_FETCH = "fast_xclipse_fetch";
+
+    static boolean isDefaultFastFetch() {
+        String hw = android.os.Build.HARDWARE != null
+                ? android.os.Build.HARDWARE.toLowerCase(java.util.Locale.ROOT) : "";
+        if (hw.startsWith("s5e") || hw.startsWith("exynos")) return true;
+        String mfg = android.os.Build.MANUFACTURER != null ? android.os.Build.MANUFACTURER : "";
+        return "samsung".equalsIgnoreCase(mfg) && !hw.startsWith("qcom");
+    }
+
+    static boolean fastFetch(Context c) {
+        return c.getSharedPreferences("panel", Context.MODE_PRIVATE)
+                .getBoolean(PREF_FAST_XCLIPSE_FETCH, isDefaultFastFetch());
+    }
+
+    static void setFastFetch(Context c, boolean on) {
+        c.getSharedPreferences("panel", Context.MODE_PRIVATE)
+                .edit().putBoolean(PREF_FAST_XCLIPSE_FETCH, on).apply();
+    }
+
     /** The host started in `dir`, its output added to `log`, its caches (compiled pipelines) under HOME. */
-    private static Process launch(List<String> cmd, File dir, File log, boolean small) throws IOException {
+    private static Process launch(List<String> cmd, File dir, File log, boolean small, boolean fastFetch) throws IOException {
         File mesaCache = new File(dir, ".cache/mesa");
         mesaCache.mkdirs();
         ProcessBuilder b = new ProcessBuilder(cmd)
@@ -460,6 +480,7 @@ final class Gpu {
         b.environment().put("MESA_SHADER_CACHE_DIR", mesaCache.getPath());
         b.environment().put("MESA_SHADER_CACHE_MAX_SIZE", "512M");
         if (small) b.environment().put("M2V_SMALL_FLOOR", "1");
+        if (fastFetch) b.environment().put("M2V_NO_FETCH_SPLIT", "1");
         b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
         return b.start();
     }

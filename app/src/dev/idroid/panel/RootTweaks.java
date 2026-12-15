@@ -15,8 +15,9 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
@@ -57,10 +58,12 @@ final class RootTweaks {
     private static final String ORIG_GPU_MIN_CLOCK = "orig_gpu_min_clock";
     private static final String ORIG_SGPU_IFPO = "orig_sgpu_ifpo";
     private static final String ORIG_GPU_GOVERNOR = "orig_gpu_governor";
+    private static final String ORIG_CPU_MAX_FREQS = "orig_cpu_max_freqs";
 
     private static final long SU_TIMEOUT_MS = 4000L;
+    private static final long HEARTBEAT_SEC = 4L;
 
-    private static final ExecutorService EXEC = Executors.newSingleThreadExecutor(r -> {
+    private static final ScheduledExecutorService EXEC = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "idroid-root-tweaks");
         t.setDaemon(true);
         return t;
@@ -69,6 +72,7 @@ final class RootTweaks {
     private static volatile String lastStatus = "Not checked";
     private static volatile String lastGpuDiag = "";
     private static volatile boolean lockTaskAttemptedThisSession = false;
+    private static ScheduledFuture<?> gpuHeartbeat = null;
 
     private RootTweaks() {}
 
@@ -118,7 +122,10 @@ final class RootTweaks {
         if (!enabled) {
             lastGpuDiag = "";
             Context app = c.getApplicationContext();
-            EXEC.execute(() -> restoreGpu(app));
+            EXEC.execute(() -> {
+                cancelHeartbeatLocked();
+                restoreGpu(app);
+            });
         }
     }
 
@@ -217,25 +224,47 @@ final class RootTweaks {
             if (hideBars) applyBars(app);
             if (blockGestures) applyGestures(app);
             if (lockTask) applyLockTaskSetting(app);
-            if (gpuBoost) applyGpu(app, uid);
+            if (gpuBoost) {
+                applyGpu(app, uid);
+                startHeartbeatLocked(app, uid);
+            }
         });
     }
 
     static void onBackground(Context c) {
         final Context app = c.getApplicationContext();
         final SharedPreferences state = statePrefs(app);
-        if (!state.getBoolean(ACTIVE_BARS, false)
-                && !state.getBoolean(ACTIVE_GESTURES, false)
-                && !state.getBoolean(ACTIVE_LOCK_TASK, false)
-                && !state.getBoolean(ACTIVE_GPU, false)) {
-            return;
-        }
         EXEC.execute(() -> {
+            cancelHeartbeatLocked();
+            if (!state.getBoolean(ACTIVE_BARS, false)
+                    && !state.getBoolean(ACTIVE_GESTURES, false)
+                    && !state.getBoolean(ACTIVE_LOCK_TASK, false)
+                    && !state.getBoolean(ACTIVE_GPU, false)) {
+                return;
+            }
             restoreGpu(app);
             restoreLockTask(app);
             restoreGestures(app);
             restoreBars(app);
         });
+    }
+
+    private static void startHeartbeatLocked(Context app, int uid) {
+        if (gpuHeartbeat != null && !gpuHeartbeat.isDone()) return;
+        gpuHeartbeat = EXEC.scheduleWithFixedDelay(() -> {
+            if (!isGpuBoost(app)) {
+                cancelHeartbeatLocked();
+                return;
+            }
+            applyGpu(app, uid);
+        }, HEARTBEAT_SEC, HEARTBEAT_SEC, TimeUnit.SECONDS);
+    }
+
+    private static void cancelHeartbeatLocked() {
+        if (gpuHeartbeat != null) {
+            gpuHeartbeat.cancel(false);
+            gpuHeartbeat = null;
+        }
     }
 
     private static SharedPreferences panelPrefs(Context c) {
@@ -360,20 +389,31 @@ final class RootTweaks {
                     + "echo ---; "
                     + "if [ -r /sys/kernel/gpu/sgpu_ifpo_disable ]; then cat /sys/kernel/gpu/sgpu_ifpo_disable; fi; "
                     + "echo ---; "
-                    + "if [ -r /sys/kernel/gpu/gpu_governor ]; then cat /sys/kernel/gpu/gpu_governor; fi");
+                    + "if [ -r /sys/kernel/gpu/gpu_governor ]; then cat /sys/kernel/gpu/gpu_governor; fi; "
+                    + "echo ---; "
+                    + "for p in /sys/devices/system/cpu/cpufreq/policy*; do "
+                    + "  [ -r \"$p/scaling_max_freq\" ] && printf '%s:%s;' \"${p##*/}\" \"$(cat \"$p/scaling_max_freq\" 2>/dev/null)\"; "
+                    + "done");
             if (orig == null) return;
             String[] parts = orig.split("---", -1);
             String origMin = parts.length > 0 ? parts[0].trim() : "";
             String origIfpo = parts.length > 1 ? parts[1].trim() : "";
             String origGov = parts.length > 2 ? parts[2].trim() : "";
+            String origCpuMax = parts.length > 3 ? parts[3].trim() : "";
             state.edit()
                     .putBoolean(ACTIVE_GPU, true)
                     .putString(ORIG_GPU_MIN_CLOCK, origMin)
                     .putString(ORIG_SGPU_IFPO, origIfpo)
                     .putString(ORIG_GPU_GOVERNOR, origGov)
+                    .putString(ORIG_CPU_MAX_FREQS, origCpuMax)
                     .apply();
         }
         String script = ""
+                + "for p in /sys/devices/system/cpu/cpufreq/policy*; do "
+                + "  if [ -w \"$p/scaling_max_freq\" ] && [ -r \"$p/cpuinfo_max_freq\" ]; then "
+                + "    cat \"$p/cpuinfo_max_freq\" > \"$p/scaling_max_freq\" 2>/dev/null || true; "
+                + "  fi; "
+                + "done; "
                 + "if [ -w /sys/kernel/gpu/gpu_governor ] && [ -r /sys/kernel/gpu/gpu_available_governor ]; then "
                 + "  case \" $(cat /sys/kernel/gpu/gpu_available_governor 2>/dev/null) \" in "
                 + "    *\" interactive \"*) echo interactive > /sys/kernel/gpu/gpu_governor 2>/dev/null;; "
@@ -383,7 +423,7 @@ final class RootTweaks {
                 + "if [ -w /sys/kernel/gpu/gpu_min_clock ] && [ -r /sys/kernel/gpu/gpu_max_clock ]; then "
                 + "  max=$(cat /sys/kernel/gpu/gpu_max_clock 2>/dev/null); "
                 + "  if [ -n \"$max\" ] && [ \"$max\" -gt 0 ] 2>/dev/null; then "
-                + "    target=$((max * 3 / 4)); "
+                + "    target=$((max * 4 / 5)); "
                 + "    best=0; "
                 + "    if [ -r /sys/kernel/gpu/gpu_freq_table ]; then "
                 + "      for f in $(cat /sys/kernel/gpu/gpu_freq_table 2>/dev/null); do "
@@ -411,7 +451,8 @@ final class RootTweaks {
                 + "cur_gov=$(cat /sys/kernel/gpu/gpu_governor 2>/dev/null || echo '?'); "
                 + "cur_min=$(cat /sys/kernel/gpu/gpu_min_clock 2>/dev/null || echo '?'); "
                 + "cur_ifpo=$(cat /sys/kernel/gpu/sgpu_ifpo_disable 2>/dev/null || echo '?'); "
-                + "echo \"GPU: gov=${cur_gov}, min=${cur_min}, ifpo_disable=${cur_ifpo}, boosted=${boosted}\"";
+                + "cpu_max=$(for p in /sys/devices/system/cpu/cpufreq/policy*; do printf '%s ' \"$(cat \"$p/scaling_max_freq\" 2>/dev/null)\"; done); "
+                + "echo \"GPU: gov=${cur_gov}, min=${cur_min}, ifpo=${cur_ifpo}, boosted=${boosted} | CPU max: ${cpu_max}\"";
         String out = su(script);
         if (out != null && !out.isEmpty()) {
             lastGpuDiag = out;
@@ -424,6 +465,7 @@ final class RootTweaks {
         String origMin = state.getString(ORIG_GPU_MIN_CLOCK, "");
         String origIfpo = state.getString(ORIG_SGPU_IFPO, "");
         String origGov = state.getString(ORIG_GPU_GOVERNOR, "");
+        String origCpuMax = state.getString(ORIG_CPU_MAX_FREQS, "");
         StringBuilder cmd = new StringBuilder();
         if (!origMin.isEmpty()) {
             cmd.append("if [ -w /sys/kernel/gpu/gpu_min_clock ]; then echo ")
@@ -438,7 +480,24 @@ final class RootTweaks {
         if (!origGov.isEmpty()) {
             cmd.append("if [ -w /sys/kernel/gpu/gpu_governor ]; then echo ")
                     .append(shellQuote(origGov))
-                    .append(" > /sys/kernel/gpu/gpu_governor 2>/dev/null; fi");
+                    .append(" > /sys/kernel/gpu/gpu_governor 2>/dev/null; fi; ");
+        }
+        if (!origCpuMax.isEmpty()) {
+            for (String entry : origCpuMax.split(";")) {
+                int colon = entry.indexOf(':');
+                if (colon <= 0) continue;
+                String pol = entry.substring(0, colon).trim();
+                String val = entry.substring(colon + 1).trim();
+                if (pol.startsWith("policy") && !val.isEmpty()) {
+                    cmd.append("if [ -w /sys/devices/system/cpu/cpufreq/")
+                            .append(pol)
+                            .append("/scaling_max_freq ]; then echo ")
+                            .append(shellQuote(val))
+                            .append(" > /sys/devices/system/cpu/cpufreq/")
+                            .append(pol)
+                            .append("/scaling_max_freq 2>/dev/null; fi; ");
+                }
+            }
         }
         boolean ok = cmd.length() == 0 || su(cmd.toString()) != null;
         if (ok) {
@@ -447,6 +506,7 @@ final class RootTweaks {
                     .remove(ORIG_GPU_MIN_CLOCK)
                     .remove(ORIG_SGPU_IFPO)
                     .remove(ORIG_GPU_GOVERNOR)
+                    .remove(ORIG_CPU_MAX_FREQS)
                     .apply();
         }
     }

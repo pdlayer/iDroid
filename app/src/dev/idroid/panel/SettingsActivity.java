@@ -441,6 +441,9 @@ public final class SettingsActivity extends Activity {
                     RootTweaks.setGpuBoost(this, checked);
                     if (checked) verifyRootAccess(() -> RootTweaks.setGpuBoost(this, false), rootStatusDetail);
                 });
+        ui.switchRow(rootTweaks, getString(R.string.settings_fast_xclipse_fetch),
+                getString(R.string.settings_fast_xclipse_fetch_detail), Gpu.fastFetch(this),
+                (button, checked) -> Gpu.setFastFetch(this, checked));
         ui.footer(rootTweaks, getString(R.string.settings_root_footer));
         if (Device.current(this) == Device.PHONE) {
             // The features of the running iOS, apart from how it is shown.
