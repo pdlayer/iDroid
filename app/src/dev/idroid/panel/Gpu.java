@@ -450,11 +450,7 @@ final class Gpu {
     static final String PREF_FAST_XCLIPSE_FETCH = "fast_xclipse_fetch";
 
     static boolean isDefaultFastFetch() {
-        String hw = android.os.Build.HARDWARE != null
-                ? android.os.Build.HARDWARE.toLowerCase(java.util.Locale.ROOT) : "";
-        if (hw.startsWith("s5e") || hw.startsWith("exynos")) return true;
-        String mfg = android.os.Build.MANUFACTURER != null ? android.os.Build.MANUFACTURER : "";
-        return "samsung".equalsIgnoreCase(mfg) && !hw.startsWith("qcom");
+        return false;
     }
 
     static boolean fastFetch(Context c) {
