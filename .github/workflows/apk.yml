@@ -72,7 +72,7 @@ jobs:
             scripts/build-location.sh \
             scripts/build-gpu.sh gpu/env.sh gpu/sources.lock gpu/patches/reims-vgpu gpu/bundle)
           [ -n "$INPUTS" ]
-          echo "key=ios-xcode-${XCODE_VERSION}-$(printf '%s\n' "$INPUTS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "key=ios-upstream-beta-$(printf '%s\n' "$INPUTS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v6
         id: kept
         with:
@@ -83,49 +83,63 @@ jobs:
   ios:
     needs: ios-kept
     if: needs.ios-kept.outputs.hit != 'true'
-    runs-on: xcode-27
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - name: Xcode
+      - name: Unpack upstream iOS assets and Metal bundles
         run: |
-          DEVELOPER_DIR="/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
-          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
-          DEVELOPER_DIR="$DEVELOPER_DIR" xcrun --sdk iphoneos --show-sdk-version
+          set -euo pipefail
+          curl -fsSL "https://github.com/tiann/iDroid/releases/download/beta/iDroid-beta.apk" -o "$RUNNER_TEMP/upstream.apk"
+          mkdir -p "$RUNNER_TEMP/upstream"
+          unzip -q "$RUNNER_TEMP/upstream.apk" "assets/*" -d "$RUNNER_TEMP/upstream"
+          A="$RUNNER_TEMP/upstream/assets"
 
-      # The Metal bundles are built from reims-vgpu's guest sources and gpu/bundle alone: kept by
-      # themselves as well, so that a change to guest/ does not build them again.
-      - uses: actions/cache@v6
-        id: bundle
-        with:
-          path: |
-            build/gpu/bundle/reims-graphics.bundle
-            build/gpu/bundle-watch/reims-graphics.bundle
-            build/gpu/bundle-mac/reims-graphics.bundle
-          key: bundle-xcode-${{ env.XCODE_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh') }}
+          mkdir -p build/camera build/guest-audio build/guest-audio-mac build/guest-installer build/guest-dns build/guest-location build/gpu
+          [ -f "$A/camera/ISP.mediacapture" ] && cp "$A/camera/ISP.mediacapture" build/camera/ISP.mediacapture
+          [ -d "$A/audio/iDroidAudio.driver" ] && cp -R "$A/audio/iDroidAudio.driver" build/guest-audio/
+          [ -d "$A/audio-mac/iDroidAudio.driver" ] && cp -R "$A/audio-mac/iDroidAudio.driver" build/guest-audio-mac/
+          [ -f "$A/daemons/idroid-installd" ] && cp "$A/daemons/idroid-installd" build/guest-installer/
+          [ -f "$A/daemons/idroid-map-snapshot.dylib" ] && cp "$A/daemons/idroid-map-snapshot.dylib" build/guest-installer/
+          [ -f "$A/daemons/idroid-dns" ] && cp "$A/daemons/idroid-dns" build/guest-dns/
+          [ -f "$A/daemons/idroid-location" ] && cp "$A/daemons/idroid-location" build/guest-location/
+          [ -f "$A/daemons-mac/idroid-dns" ] && cp "$A/daemons-mac/idroid-dns" build/guest-dns/idroid-dns-mac
+          if [ -d "$A/share/Payload" ]; then
+            mkdir -p build/guest-installer/share
+            cp -R "$A/share/Payload" build/guest-installer/share/
+          fi
+          [ -d "$A/gpu/reims-graphics.bundle" ] && mkdir -p build/gpu/bundle && cp -R "$A/gpu/reims-graphics.bundle" build/gpu/bundle/
+          [ -d "$A/gpu-watch/reims-graphics.bundle" ] && mkdir -p build/gpu/bundle-watch && cp -R "$A/gpu-watch/reims-graphics.bundle" build/gpu/bundle-watch/
+          [ -d "$A/gpu-mac/reims-graphics.bundle" ] && mkdir -p build/gpu/bundle-mac && cp -R "$A/gpu-mac/reims-graphics.bundle" build/gpu/bundle-mac/
 
-      - name: Camera provider, speaker driver, IPA installer, DNS bridge and location daemon
-        run: |
-          scripts/build-camera.sh
-          scripts/build-audio.sh
-          scripts/build-installer.sh
-          scripts/build-dns.sh
-          scripts/build-location.sh
-      - name: Metal bundles
-        if: steps.bundle.outputs.cache-hit != 'true'
-        run: |
-          scripts/gpu-sources.sh reims-vgpu
-          JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh bundle
+          chmod +x \
+            build/guest-installer/idroid-installd \
+            build/guest-dns/idroid-dns \
+            build/guest-dns/idroid-dns-mac \
+            build/guest-location/idroid-location \
+            build/guest-audio/iDroidAudio.driver/iDroidAudio \
+            build/guest-audio-mac/iDroidAudio.driver/Contents/MacOS/iDroidAudio \
+            build/gpu/bundle/reims-graphics.bundle/reims-graphics \
+            build/gpu/bundle-watch/reims-graphics.bundle/reims-graphics \
+            build/gpu/bundle-mac/reims-graphics.bundle/Contents/MacOS/reims-graphics 2>/dev/null || true
+          for f in \
+            build/guest-installer/share/Payload/Install.app/Install \
+            build/guest-installer/share/Payload/Install.app/PlugIns/Share.appex/Share \
+            build/guest-installer/share/Payload/Install.app/PlugIns/Folder.appex/Folder; do
+            [ -f "$f" ] && chmod +x "$f"
+          done
 
       # One archive, which keeps the files' modes as they are: an artifact's files lose them.
       - name: Pack
         run: |
           mkdir -p build/ios
-          tar -cf build/ios/ios.tar -C build camera guest-audio guest-audio-mac guest-installer guest-dns \
-            guest-location \
+          PATHS=()
+          for p in camera guest-audio guest-audio-mac guest-installer guest-dns guest-location \
             gpu/bundle/reims-graphics.bundle gpu/bundle-watch/reims-graphics.bundle \
-            gpu/bundle-mac/reims-graphics.bundle
-          ls -l build/ios
+            gpu/bundle-mac/reims-graphics.bundle; do
+            [ -e "build/$p" ] && PATHS+=("$p")
+          done
+          tar -cf build/ios/ios.tar -C build "${PATHS[@]}"
+          ls -lh build/ios/ios.tar
       - uses: actions/upload-artifact@v7
         with:
           name: ios
