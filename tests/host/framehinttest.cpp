@@ -337,10 +337,42 @@ void test_workload_increase_on_idle_resume() {
         "without API 36 workload increase, idle resume still keeps boosted duration fallback");
 }
 
+void test_timeout_samples() {
+  Fake fake;
+  g = &fake;
+  fake.threads = {101, 102};
+  fake.now = 5000000000;
+  FrameHint hint(seam_say, test_seams(), &fake);
+  hint.report(5000000, 8000000);
+  fake.now += 50000000;
+  hint.report(50000000, 8000000, false);
+  check(fake.reports == std::vector<int64_t>({5000000, 50000000}),
+        "a timed-out present still reports its elapsed time to the hint service");
+  fake.now += 950000000;
+  hint.report(6000000, 8000000);
+  check(logged("2 frames in") == 1 && logged("longest 6.0") == 1 && logged("longest 50.0") == 0,
+        "only confirmed draws enter swap-to-picture median and longest times");
+  check(logged("1 presents timed out") == 1,
+        "timed-out presents are counted separately");
+
+  Fake only_timeouts;
+  g = &only_timeouts;
+  only_timeouts.threads = {101};
+  only_timeouts.now = 1000000000;
+  FrameHint timeout_hint(seam_say, test_seams(), &only_timeouts);
+  timeout_hint.report(50000000, 8000000, false);
+  only_timeouts.now += 1000000000;
+  timeout_hint.report(50000000, 8000000, false);
+  check(only_timeouts.reports.size() == 2 && logged("0 frames drawn") == 1 &&
+            logged("2 presents timed out") == 1,
+        "a second of only timeouts logs them without a swap-to-picture sample");
+}
+
 }  // namespace
 
 int main() {
   test_frame_policy();
+  test_timeout_samples();
   test_thread_cap();
   test_cap_after_refusal();
   test_refused_then_smaller();

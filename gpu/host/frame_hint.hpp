@@ -12,8 +12,10 @@
 // stages add up to more than a refresh, the next frame starts a refresh late.
 //
 // So this process keeps one hint session of its threads, the way a game's renderer does, and
-// reports for each present the window drew how long the frame took from the compositor's swap
-// (ikernel's SwapEnd) to the window's picture of it. The target is three quarters of the
+// reports each present to it: for a frame the window drew, how long it took from the compositor's
+// swap (ikernel's SwapEnd) to the window's picture of it; for a present whose wait timed out, the
+// elapsed time until that timeout, which still tells ADPF that the frame stalled. Only confirmed
+// draws enter the logged swap-to-picture times. The target is three quarters of the
 // refresh period. After an idle gap the first report requests extra headroom (and notifies API
 // 36+ PowerHAL of both CPU and GPU workload increases via APerformanceHint_notifyWorkloadIncrease),
 // while the log keeps the measured time. A Pixel 11 Pro (PowerVR CXTP-48-1536) dragging its Home Screen
@@ -120,10 +122,11 @@ class FrameHint {
     loaded_ = true;
   }
 
-  // A frame the window drew, `actual_ns` after the compositor's swap, against a refresh of
-  // `period_ns`. Nothing for a time of none, or a frame that took a second or more (a guest
-  // that stood still, not a frame).
-  void report(int64_t actual_ns, int64_t period_ns) {
+  // A present against a refresh of `period_ns`: `actual_ns` after the compositor's swap for a
+  // frame the window drew (`drawn`), or the elapsed time until the present wait timed out. Both
+  // durations reach the hint service; only confirmed draws are logged as swap-to-picture times.
+  // Nothing for a time of none, or one a second or more (a guest that stood still, not a frame).
+  void report(int64_t actual_ns, int64_t period_ns, bool drawn = true) {
     if (actual_ns <= 0 || period_ns <= 0 || actual_ns >= kSecondNs) return;
     std::lock_guard<std::mutex> hold(lock_);
     if (!load()) return;
@@ -141,7 +144,7 @@ class FrameHint {
     }
     last_report_at_ = now;
     seams_.report(session_, reported_ns);
-    note(now, actual_ns);
+    note(now, actual_ns, drawn);
   }
 
  private:
@@ -333,18 +336,32 @@ class FrameHint {
     say_("the frame hint: the session of %zu threads was refused", asked);
   }
 
-  // Once a second while frames are reported: how many, their median and longest time, and
-  // the target.
-  void note(int64_t now, int64_t actual_ns) {
-    if (times_.size() < kTimes) times_.push_back(actual_ns);
+  // Once a second while presents are reported: the confirmed draws' median and longest time from
+  // swap to picture, the target, and how many presents timed out without a draw.
+  void note(int64_t now, int64_t actual_ns, bool drawn) {
+    if (drawn) {
+      if (times_.size() < kTimes) times_.push_back(actual_ns);
+    } else {
+      ++timed_out_;
+    }
     if (!since_) since_ = now;
     if (now - since_ < kSecondNs) return;
-    std::sort(times_.begin(), times_.end());
-    say_("the frame hint: %zu frames in %.2f s took %.1f ms from swap to picture at the median (longest %.1f) "
-         "against %.2f ms; %zu threads",
-         times_.size(), (now - since_) / 1e9, times_[times_.size() / 2] / 1e6, times_.back() / 1e6,
-         target_ns_ / 1e6, tids_.size());
+    const double seconds = (now - since_) / 1e9;
+    if (!times_.empty()) {
+      std::sort(times_.begin(), times_.end());
+      say_("the frame hint: %zu frames in %.2f s took %.1f ms from swap to picture at the median (longest %.1f) "
+           "against %.2f ms; %zu threads",
+           times_.size(), seconds, times_[times_.size() / 2] / 1e6, times_.back() / 1e6,
+           target_ns_ / 1e6, tids_.size());
+    } else {
+      say_("the frame hint: 0 frames drawn in %.2f s against %.2f ms; %zu threads", seconds,
+           target_ns_ / 1e6, tids_.size());
+    }
+    if (timed_out_)
+      say_("the frame hint: %zu presents timed out waiting for the window's draw in %.2f s",
+           timed_out_, seconds);
     times_.clear();
+    timed_out_ = 0;
     since_ = now;
   }
 
@@ -361,4 +378,5 @@ class FrameHint {
   int64_t target_ns_ = 0;
   int64_t since_ = 0;
   std::vector<int64_t> times_;
+  size_t timed_out_ = 0;
 };
